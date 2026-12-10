@@ -6,12 +6,15 @@ interface (usage page 0xFF60) using two custom commands understood by the
 firmware in ../firmware/keymaps/via/keymap.c:
 
   0x50 + "HH:MM" + "DD/MM"   -> left screen, bottom (10 chars)
-  0x51 + 5 unused + count    -> right screen, under the GitHub logo (10 chars)
-  0x52 + 8 session states    -> right screen, one circle per Claude Code session
-                                (0 none, 1 idle, 2 working, 3 finished)
+  0x51 + 12 PR states        -> right screen, ring around the GitHub logo
+  0x52 + 8 session states    -> right screen, ring around the Claude mascot
+
+One ring segment per item; each byte is 0 none, 1 outline, 2 half, 3 filled:
+  PRs:    1 draft, 2 open (waiting for review), 3 approved
+  Claude: 1 idle,  2 working,                   3 finished
 
 The screens are 5 characters wide, so everything here is formatted to 5 chars.
-Change TIME_FMT / DATE_FMT / pr_lines() to taste - no reflashing needed.
+Change TIME_FMT / DATE_FMT / pr_state() to taste - no reflashing needed.
 
 HID access:
   * Windows / macOS: needs the `hidapi` package  (pip install hidapi)
@@ -183,17 +186,33 @@ def find_gh():
 GH = find_gh()
 
 
+# Ring segment states, shared with the firmware: 0 none, 1 outline, 2 half, 3 filled
+R_NONE, R_OUTLINE, R_HALF, R_FULL = 0, 1, 2, 3
+PR_MAX = 12                        # segments around the GitHub logo
+PR_QUERY = """query { viewer { pullRequests(states: OPEN, first: 50,
+    orderBy: {field: CREATED_AT, direction: ASC}) {
+  nodes { number isDraft reviewDecision } } } }"""
+
+
+def pr_state(pr):
+    if pr.get("isDraft"):
+        return R_OUTLINE                   # draft
+    if pr.get("reviewDecision") == "APPROVED":
+        return R_FULL                      # approved
+    return R_HALF                          # open, waiting for review / changes
+
+
 def fetch_prs():
-    """Return a list of PR numbers (open, authored by you) or None on error."""
+    """Your open PRs, oldest first, as ring states; None on error."""
     try:
         out = subprocess.run(
-            [GH, "search", "prs", "--author=@me", "--state=open",
-             "--json", "number", "--limit", "50"],
+            [GH, "api", "graphql", "-f", "query=" + PR_QUERY],
             capture_output=True, text=True, timeout=30, check=True,
             # no console window flashing up when run with pythonw on Windows
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).stdout
-        return [pr["number"] for pr in json.loads(out)]
+        nodes = json.loads(out)["data"]["viewer"]["pullRequests"]["nodes"]
+        return [pr_state(pr) for pr in nodes]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:
         log("gh failed:", e)
         return None
@@ -203,13 +222,13 @@ def fetch_prs():
 # Claude Code sessions
 # --------------------------------------------------------------------------
 # Claude Code keeps one JSON file per running session in ~/.claude/sessions/
-# (pid, sessionId, startedAt, status "busy"/"idle"). Each session gets a circle:
+# (pid, sessionId, startedAt, status "busy"/"idle"). Each session gets a ring segment:
 #   idle     -> outline
 #   working  -> half filled   (status "busy")
 #   finished -> filled        (went busy -> idle; back to an outline once you
 #                              focus that session's terminal)
-C_NONE, C_IDLE, C_BUSY, C_DONE = 0, 1, 2, 3
-CLAUDE_MAX = 8                     # 2 rows of 4 circles on the right screen
+C_NONE, C_IDLE, C_BUSY, C_DONE = 0, 1, 2, 3   # = ring: none, outline, half, filled
+CLAUDE_MAX = 8                     # segments around the Claude mascot
 CLAUDE_STATE_NAMES = {C_IDLE: "idle", C_BUSY: "working", C_DONE: "finished"}
 
 
@@ -478,7 +497,7 @@ class ClaudeTracker:
 
 
 def claude_payload(states):
-    return bytes((states + [C_NONE] * CLAUDE_MAX)[:CLAUDE_MAX])
+    return ring_payload(states, CLAUDE_MAX)
 
 
 # --------------------------------------------------------------------------
@@ -492,9 +511,9 @@ def time_lines(lt):
     return fit5(time.strftime(TIME_FMT, lt)) + fit5(time.strftime(DATE_FMT, lt))
 
 
-def pr_lines(prs):
-    # first 5 chars unused (the firmware draws the GitHub logo there), then the count
-    return fit5("") + fit5("?" if prs is None else str(len(prs)))
+def ring_payload(states, size):
+    """One byte per ring segment, padded with 0 (unknown -> empty ring)."""
+    return bytes((list(states or []) + [R_NONE] * size)[:size])
 
 
 # --------------------------------------------------------------------------
@@ -502,7 +521,7 @@ def run(once=False):
     dev = None
     last_minute = None
     last_pr_poll = 0.0
-    prs_text = pr_lines(None)
+    prs_payload = ring_payload(None, PR_MAX)
     claude = ClaudeTracker()
     claude_sent = None
     while True:
@@ -521,14 +540,14 @@ def run(once=False):
 
             now = time.time()
             if now - last_pr_poll >= PR_POLL_SECONDS:
-                prs_text = pr_lines(fetch_prs())
+                prs_payload = ring_payload(fetch_prs(), PR_MAX)
                 last_pr_poll = now
-                send(dev, CMD_PRS, prs_text)
+                send(dev, CMD_PRS, prs_payload)
 
             lt = time.localtime()
             if lt.tm_min != last_minute:
                 send(dev, CMD_TIME, time_lines(lt))
-                send(dev, CMD_PRS, prs_text)  # also refreshes the right half after TRRS replug
+                send(dev, CMD_PRS, prs_payload)  # also refreshes the right half after TRRS replug
                 claude_sent = None
                 last_minute = lt.tm_min
 

@@ -3,7 +3,7 @@
 Custom QMK/VIA firmware for the **Corne (crkbd rev1)** split keyboard, plus a small host program that feeds the OLEDs:
 
 - **Left screen:** layer, Shift indicator, WPM, and the **time and date** from your computer
-- **Right screen:** an animated **spider pet** that reacts to typing (it jumps on space), the number of your **open GitHub pull requests**, and one circle per open **Claude Code session**
+- **Right screen:** the GitHub logo in a ring with one segment per **open pull request**, the Claude Code mascot in a ring with one segment per open **Claude Code session**, and an animated **spider pet** that reacts to typing (it jumps on space)
 
 ![spider](firmware/keymaps/via/spider_demo.gif)
 
@@ -22,22 +22,24 @@ The host program talks to the keyboard over VIA's raw HID interface (VID `4653`,
 | Command | Payload (32-byte report) | Shown on |
 |---|---|---|
 | `0x50` | `"HH:MM"` + `"DD/MM"` | left screen |
-| `0x51` | 5 unused chars + PR count | right screen, under the GitHub logo (sent to the right half over the split link) |
-| `0x52` | 8 session states (0 none, 1 idle, 2 working, 3 finished) | right screen, circles under the spider |
+| `0x51` | 12 PR states | right screen, ring around the GitHub logo (sent to the right half over the split link) |
+| `0x52` | 8 session states | right screen, ring around the Claude mascot |
 
-The time is sent every minute. PRs are fetched every 2 minutes with `gh search prs --author=@me --state=open`. If `gh` fails, the screen shows `?`. You can change the formats in `TIME_FMT`, `DATE_FMT` and `pr_lines()` without reflashing.
+Each state byte is one ring segment: 0 = none, 1 = outline, 2 = half filled, 3 = filled. If a ring has nothing to show, it's drawn as a thin dotted circle.
+
+The time is sent every minute. Your open PRs are fetched every 2 minutes through `gh api graphql`, oldest first: draft = outline, waiting for review = half filled, approved = filled. If `gh` fails, the GitHub ring is shown empty. You can change the formats in `TIME_FMT` and `DATE_FMT` and the PR rules in `pr_state()` without reflashing.
 
 ### Claude Code sessions
 
-Under the spider, each open interactive Claude Code session gets a circle, oldest first, up to 8 (2 rows of 4):
+Each open interactive Claude Code session gets one segment of the ring around the Claude mascot, oldest first, up to 8:
 
-| Circle | Meaning |
+| Segment | Meaning |
 |---|---|
-| ○ outline | idle |
-| ◐ half filled | working on a reply |
-| ● filled | finished while you were somewhere else |
+| outline | idle |
+| half filled | working on a reply |
+| filled | finished while you were somewhere else |
 
-A filled circle goes back to an outline as soon as you focus the terminal tab that session runs in. If you're already watching a session when it finishes, it stays an outline.
+A filled segment goes back to an outline as soon as you focus the terminal tab that session runs in. If you're already watching a session when it finishes, it stays an outline.
 
 The program reads the sessions and their busy/idle status from `~/.claude/sessions/`, which Claude Code keeps for each running session. It respects `CLAUDE_CONFIG_DIR`. No hooks or setup are needed. This is Claude Code's internal state, not a documented API, so a future Claude Code update could change it.
 
@@ -49,7 +51,7 @@ How focus is detected:
 | macOS | `lsappinfo` (front app) | WezTerm, Terminal.app, iTerm2 (the first use asks for permission to control the app) |
 | Windows | the foreground window | none: focusing the terminal window clears all its sessions |
 
-In other terminals, or inside tmux or zellij, focusing the terminal app clears all of its sessions. A session suspended with Ctrl+Z still shows a circle but never counts as focused.
+In other terminals, or inside tmux or zellij, focusing the terminal app clears all of its sessions. A session suspended with Ctrl+Z still gets a segment but never counts as focused.
 
 `corne_hostinfo.py --list` shows the sessions it sees and which one is focused.
 
@@ -118,6 +120,10 @@ This creates a venv with `hidapi` under `%LOCALAPPDATA%\corne-hostinfo` and a St
 
 - The program waits for the keyboard and reconnects on its own after unplugging, sleep, or a reflash. It also resends the right screen after you reconnect the TRRS cable.
 - VIA (or the VIA web app) can run at the same time. On macOS, if VIA can't connect while the program is running, stop the agent for a moment: `launchctl bootout gui/$(id -u)/com.github.corne-hostinfo`.
+
+## Note on centering
+
+On the 0.91" 128×32 OLEDs the Corne uses, the pixel area is only about 5.6 mm of the 11.5 mm glass, and it isn't centered in it. Everything is drawn centered on the 32-pixel width, but the glass shows more empty margin on one side. An OLED cover whose window frames only the lit area hides this.
 
 ## License
 

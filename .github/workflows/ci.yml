@@ -28,8 +28,9 @@ jobs:
           ch = importlib.util.module_from_spec(spec); spec.loader.exec_module(ch)
           assert ch.IS_LINUX or ch.hid is not None, "hidapi missing"
           assert len(ch.time_lines(time.localtime())) == 10
-          assert ch.pr_lines([1, 2, 3]) == "     3    "
-          assert ch.pr_lines(None) == "     ?    "
+          assert ch.ring_payload([1, 2, 3], ch.PR_MAX) == bytes([1, 2, 3] + [0] * 9)
+          assert ch.ring_payload(None, ch.PR_MAX) == bytes(12)
+          assert [ch.pr_state(p) for p in ({"isDraft": True}, {"reviewDecision": "APPROVED"}, {})] == [1, 3, 2]
           print("gh:", ch.GH)
           print("PRs:", ch.fetch_prs())
       - name: Claude session tracking (fake registry, this runner's own processes)

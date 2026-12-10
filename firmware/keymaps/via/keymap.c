@@ -54,29 +54,37 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
 #ifdef OLED_ENABLE
 // ---- Data from the host companion script (corne-hostinfo) over VIA's raw HID ----
 //   [0x50, "HH:MM", "DD/MM"]  -> time + date on the left screen (2 x 5 chars)
-//   [0x51, "", count]         -> GitHub PR count under the GitHub logo, right screen (2 x 5 chars)
-//   [0x52, s0..s7]            -> Claude Code sessions, right screen: 0 none, 1 idle, 2 working, 3 finished
+//   [0x51, s0..s11]           -> open GitHub PRs, ring around the GitHub logo (right screen)
+//   [0x52, s0..s7]            -> Claude Code sessions, ring around the Claude mascot (right screen)
+// Ring states, one ring segment each: 0 none, 1 outline, 2 half filled, 3 filled
+//   PRs:    1 draft, 2 open, 3 approved
+//   Claude: 1 idle,  2 working, 3 finished
 #define HOST_CMD_TIME   0x50
 #define HOST_CMD_PRS    0x51
 #define HOST_CMD_CLAUDE 0x52
+#define PR_MAX          12
 #define CLAUDE_MAX      8
 static char host_time[10];  // left half
-// right half's data (PR text + Claude states). The left half keeps a copy and
+// right half's data (PR + Claude states). The left half keeps a copy and
 // sends the whole thing over the split link whenever any part changes.
-static uint8_t host_right[10 + CLAUDE_MAX];
-#define host_prs    ((const char *)host_right)
-#define host_claude (host_right + 10)
+static uint8_t host_right[PR_MAX + CLAUDE_MAX];
+#define host_prs    (host_right)
+#define host_claude (host_right + PR_MAX)
+static bool host_right_dirty = true;
 
 static void hostinfo_sync_handler(uint8_t in_len, const void *in_data, uint8_t out_len, void *out_data) {
-    if (in_len == sizeof(host_right)) memcpy(host_right, in_data, sizeof(host_right));
+    if (in_len == sizeof(host_right)) {
+        memcpy(host_right, in_data, sizeof(host_right));
+        host_right_dirty = true;
+    }
 }
 
 bool via_command_kb(uint8_t *data, uint8_t length) {
     if (data[0] == HOST_CMD_TIME) {
         memcpy(host_time, &data[1], sizeof(host_time));
     } else if (data[0] == HOST_CMD_PRS || data[0] == HOST_CMD_CLAUDE) {
-        if (data[0] == HOST_CMD_PRS) memcpy(host_right, &data[1], 10);
-        else                         memcpy(host_right + 10, &data[1], CLAUDE_MAX);
+        if (data[0] == HOST_CMD_PRS) memcpy(host_prs, &data[1], PR_MAX);
+        else                         memcpy(host_claude, &data[1], CLAUDE_MAX);
         transaction_rpc_send(USER_SYNC_HOSTINFO, sizeof(host_right), host_right);
     } else {
         return false; // a normal VIA command
@@ -199,23 +207,70 @@ static const uint16_t PROGMEM icon_github[16] = {    // GitHub mark
     0b0000000000000000,
 };
 
-// ---- Claude Code session circles, 7x7, one byte per row (bit 6 = leftmost) ----
-static const uint8_t PROGMEM claude_dots[3][7] = {
-    {0x1C, 0x22, 0x41, 0x41, 0x41, 0x22, 0x1C},  // idle: outline
-    {0x1C, 0x3A, 0x79, 0x79, 0x79, 0x3A, 0x1C},  // working: left half filled
-    {0x1C, 0x3E, 0x7F, 0x7F, 0x7F, 0x3E, 0x1C},  // finished: filled
+static const uint16_t PROGMEM icon_claude[16] = {    // Claude Code mascot
+    0b0000000000000000,
+    0b0000000000000000,
+    0b0000000000000000,
+    0b0011111111111100,
+    0b0011111111111100,
+    0b0011011111101100,
+    0b0011011111101100,
+    0b1111111111111111,
+    0b1111111111111111,
+    0b0011111111111100,
+    0b0011111111111100,
+    0b0001010000101000,
+    0b0001010000101000,
+    0b0000000000000000,
+    0b0000000000000000,
+    0b0000000000000000,
 };
 
-// Up to 8 circles in 2 rows of 4, starting at pixel row `top` (16 px tall).
-static void draw_claude_sessions(uint8_t top) {
-    for (uint8_t i = 0; i < CLAUDE_MAX; i++) {
-        uint8_t s  = host_claude[i];
-        uint8_t x0 = 1 + (i % 4) * 8, y0 = top + (i / 4) * 9;
-        for (uint8_t y = 0; y < 7; y++) {
-            uint8_t bits = (s >= 1 && s <= 3) ? pgm_read_byte(&claude_dots[s - 1][y]) : 0;
-            for (uint8_t x = 0; x < 7; x++) {
-                oled_write_pixel(x0 + x, y0 + y, bits & (0x40 >> x));
+// ---- Segmented ring around a 16x16 icon: one segment per item ----
+// 32 x 32 px box at pixel row `top`. Coordinates are doubled so the centre
+// (15.5, top + 15.5) is a whole number: X, Y are odd, -31..31.
+#define RING_OUT2  (31 * 31)  // outer radius 15.5 px
+#define RING_IN2   (23 * 23)  // inner radius 11.5 px
+#define EDGE_OUT2  (29 * 29)  // outline: outer 1 px
+#define EDGE_IN2   (25 * 25)  //          inner 1 px
+
+// Angle 0-255, clockwise from 12 o'clock, without trig: a cheap "pseudo angle"
+// per quadrant, corrected to within ~1 degree of the real one.
+static uint8_t ring_angle(int8_t X, int8_t Y) {
+    uint8_t q, u, v;
+    if (X > 0) { if (Y < 0) { q = 0; u = X;  v = -Y; } else { q = 1; u = Y;  v = X;  } }
+    else       { if (Y > 0) { q = 2; u = -X; v = Y;  } else { q = 3; u = -Y; v = -X; } }
+    int16_t p = (int16_t)u * 64 / (u + v);                       // 0..64
+    p -= (int32_t)p * (64 - p) * (64 - 2 * p) / 8192;            // ~atan
+    return q * 64 + p;
+}
+
+static void draw_ring(const uint8_t *states, uint8_t max, uint8_t top) {
+    uint8_t n = 0;
+    while (n < max && states[n]) n++;
+    for (uint8_t y = 0; y < 32; y++) {
+        int8_t Y = 2 * y - 31;
+        for (uint8_t x = 0; x < 32; x++) {
+            int8_t  X  = 2 * x - 31;
+            int16_t d2 = X * X + Y * Y;
+            if (d2 < RING_IN2 || d2 > RING_OUT2) continue;
+            bool on;
+            if (n == 0) {
+                on = d2 > EDGE_OUT2 && ((x ^ y) & 1);           // nothing open: dotted track
+            } else {
+                uint16_t an  = (uint16_t)ring_angle(X, Y) * n;
+                uint8_t  s   = states[an >> 8];
+                uint16_t pos = an & 0xFF;                       // 0-255 along this segment
+                if (n > 1 && pos < 6 * n) {
+                    on = false;                                 // gap between segments
+                } else {
+                    on = d2 > EDGE_OUT2 || d2 < EDGE_IN2                      // outline
+                      || (n > 1 && (pos < 9 * n || pos >= 256 - 3 * n))
+                      || s == 3                                                // filled
+                      || (s == 2 && pos < 128 + 3 * n);                        // half
+                }
             }
+            oled_write_pixel(x, top + y, on);
         }
     }
 }
@@ -255,18 +310,22 @@ static void draw_text_centered(const char *s, uint8_t n, uint8_t top) {
 // Left (USB) screen, portrait 32 x 128 px, everything centred:
 //   layers icon + layer name, shift icon (filled while held),
 //   speedometer + WPM, time + date (from the host script; blank until it runs)
-// Right screen: GitHub logo + open PR count, the spider (scaled up to the full width),
-// and one circle per open Claude Code session underneath.
+// Right screen: GitHub logo in a ring (one segment per open PR), Claude mascot in a
+// ring (one segment per Claude Code session), and the spider at the bottom.
 bool oled_task_user(void) {
     if (!is_keyboard_master()) {
         static bool logo_drawn = false;
         if (!logo_drawn) {
-            draw_icon(icon_github, 14);  // y 14-29
+            draw_icon(icon_github, 1 + 8);   // inside the rings
+            draw_icon(icon_claude, 40 + 8);
             logo_drawn = true;
         }
-        draw_text_centered(&host_prs[5], 5, 34);  // open PR count
-        render_spider(64);  // 32 x 43 px, y 64-106
-        draw_claude_sessions(111);  // y 111-126
+        if (host_right_dirty) {              // rings are slow-ish: only on change
+            draw_ring(host_prs, PR_MAX, 1);           // y  1-32
+            draw_ring(host_claude, CLAUDE_MAX, 40);   // y 40-71
+            host_right_dirty = false;
+        }
+        render_spider(82);  // 32 x 43 px, y 82-124
         return false;
     }
 
