@@ -55,20 +55,29 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
 // ---- Data from the host companion script (corne-hostinfo) over VIA's raw HID ----
 //   [0x50, "HH:MM", "DD/MM"]  -> time + date on the left screen (2 x 5 chars)
 //   [0x51, "", count]         -> GitHub PR count under the GitHub logo, right screen (2 x 5 chars)
-#define HOST_CMD_TIME 0x50
-#define HOST_CMD_PRS  0x51
+//   [0x52, s0..s7]            -> Claude Code sessions, right screen: 0 none, 1 idle, 2 working, 3 finished
+#define HOST_CMD_TIME   0x50
+#define HOST_CMD_PRS    0x51
+#define HOST_CMD_CLAUDE 0x52
+#define CLAUDE_MAX      8
 static char host_time[10];  // left half
-static char host_prs[10];   // right half, via split RPC
+// right half's data (PR text + Claude states). The left half keeps a copy and
+// sends the whole thing over the split link whenever any part changes.
+static uint8_t host_right[10 + CLAUDE_MAX];
+#define host_prs    ((const char *)host_right)
+#define host_claude (host_right + 10)
 
 static void hostinfo_sync_handler(uint8_t in_len, const void *in_data, uint8_t out_len, void *out_data) {
-    if (in_len == sizeof(host_prs)) memcpy(host_prs, in_data, sizeof(host_prs));
+    if (in_len == sizeof(host_right)) memcpy(host_right, in_data, sizeof(host_right));
 }
 
 bool via_command_kb(uint8_t *data, uint8_t length) {
     if (data[0] == HOST_CMD_TIME) {
         memcpy(host_time, &data[1], sizeof(host_time));
-    } else if (data[0] == HOST_CMD_PRS) {
-        transaction_rpc_send(USER_SYNC_HOSTINFO, sizeof(host_prs), &data[1]);
+    } else if (data[0] == HOST_CMD_PRS || data[0] == HOST_CMD_CLAUDE) {
+        if (data[0] == HOST_CMD_PRS) memcpy(host_right, &data[1], 10);
+        else                         memcpy(host_right + 10, &data[1], CLAUDE_MAX);
+        transaction_rpc_send(USER_SYNC_HOSTINFO, sizeof(host_right), host_right);
     } else {
         return false; // a normal VIA command
     }
@@ -190,6 +199,27 @@ static const uint16_t PROGMEM icon_github[16] = {    // GitHub mark
     0b0000000000000000,
 };
 
+// ---- Claude Code session circles, 7x7, one byte per row (bit 6 = leftmost) ----
+static const uint8_t PROGMEM claude_dots[3][7] = {
+    {0x1C, 0x22, 0x41, 0x41, 0x41, 0x22, 0x1C},  // idle: outline
+    {0x1C, 0x3A, 0x79, 0x79, 0x79, 0x3A, 0x1C},  // working: left half filled
+    {0x1C, 0x3E, 0x7F, 0x7F, 0x7F, 0x3E, 0x1C},  // finished: filled
+};
+
+// Up to 8 circles in 2 rows of 4, starting at pixel row `top` (16 px tall).
+static void draw_claude_sessions(uint8_t top) {
+    for (uint8_t i = 0; i < CLAUDE_MAX; i++) {
+        uint8_t s  = host_claude[i];
+        uint8_t x0 = 1 + (i % 4) * 8, y0 = top + (i / 4) * 9;
+        for (uint8_t y = 0; y < 7; y++) {
+            uint8_t bits = (s >= 1 && s <= 3) ? pgm_read_byte(&claude_dots[s - 1][y]) : 0;
+            for (uint8_t x = 0; x < 7; x++) {
+                oled_write_pixel(x0 + x, y0 + y, bits & (0x40 >> x));
+            }
+        }
+    }
+}
+
 // Draw a 16x16 icon centred in the 32 px wide screen, starting at pixel row `top`.
 static void draw_icon(const uint16_t *icon, uint8_t top) {
     for (uint8_t y = 0; y < 16; y++) {
@@ -225,7 +255,8 @@ static void draw_text_centered(const char *s, uint8_t n, uint8_t top) {
 // Left (USB) screen, portrait 32 x 128 px, everything centred:
 //   layers icon + layer name, shift icon (filled while held),
 //   speedometer + WPM, time + date (from the host script; blank until it runs)
-// Right screen: GitHub logo + open PR count, and the spider (scaled up to the full width).
+// Right screen: GitHub logo + open PR count, the spider (scaled up to the full width),
+// and one circle per open Claude Code session underneath.
 bool oled_task_user(void) {
     if (!is_keyboard_master()) {
         static bool logo_drawn = false;
@@ -235,6 +266,7 @@ bool oled_task_user(void) {
         }
         draw_text_centered(&host_prs[5], 5, 34);  // open PR count
         render_spider(64);  // 32 x 43 px, y 64-106
+        draw_claude_sessions(111);  // y 111-126
         return false;
     }
 

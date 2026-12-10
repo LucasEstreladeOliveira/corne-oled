@@ -32,6 +32,34 @@ jobs:
           assert ch.pr_lines(None) == "     ?    "
           print("gh:", ch.GH)
           print("PRs:", ch.fetch_prs())
+      - name: Claude session tracking (fake registry, this runner's own processes)
+        shell: python
+        run: |
+          import importlib.util, json, os, tempfile
+          tmp = tempfile.mkdtemp(); os.makedirs(os.path.join(tmp, "sessions"))
+          os.environ["CLAUDE_CONFIG_DIR"] = tmp
+          spec = importlib.util.spec_from_file_location("ch", "host/corne_hostinfo.py")
+          ch = importlib.util.module_from_spec(spec); spec.loader.exec_module(ch)
+          def put(sid, pid, status, start):
+              with open(os.path.join(tmp, "sessions", sid + ".json"), "w") as f:
+                  json.dump({"pid": pid, "sessionId": sid, "status": status,
+                             "kind": "interactive", "startedAt": start}, f)
+          me, dead = os.getpid(), 4000000
+          assert ch.pid_alive(me) and not ch.pid_alive(dead)
+          procs = ch.ProcTable()
+          assert procs.info(me) is not None, "own process missing from process table"
+          print("parent chain:", list(procs.ancestors(me))[:5])
+          print("focused app:", ch.focused_app())
+          t = ch.ClaudeTracker()
+          states = lambda: [st for _, st in t.poll()]
+          put("a", me, "idle", 1); put("gone", dead, "busy", 2)
+          assert states() == [ch.C_IDLE], states()
+          put("a", me, "busy", 1); assert states() == [ch.C_BUSY]
+          put("a", me, "idle", 1); st = states()
+          # finished, unless the runner's focused window happens to own this process
+          assert st in ([ch.C_DONE], [ch.C_IDLE]), st
+          assert ch.claude_payload(st) == bytes(st + [0] * (8 - len(st)))
+          print("ok", st)
       - name: No keyboard -> --once exits with a clear error
         shell: bash
         run: |
