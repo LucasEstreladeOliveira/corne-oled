@@ -1,0 +1,61 @@
+name: host program
+
+on: [push, pull_request, workflow_dispatch]
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Install requirements
+        run: python -m pip install -r host/requirements.txt
+      - name: Program loads, HID backend + gh are found
+        run: python -I host/corne_hostinfo.py --list
+      - name: Formatting and gh call
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import importlib.util, time
+          spec = importlib.util.spec_from_file_location("ch", "host/corne_hostinfo.py")
+          ch = importlib.util.module_from_spec(spec); spec.loader.exec_module(ch)
+          assert ch.IS_LINUX or ch.hid is not None, "hidapi missing"
+          assert len(ch.time_lines(time.localtime())) == 10
+          assert ch.pr_lines([1, 2, 3]) == "     3    "
+          assert ch.pr_lines(None) == "     ?    "
+          print("gh:", ch.GH)
+          print("PRs:", ch.fetch_prs())
+      - name: No keyboard -> --once exits with a clear error
+        shell: bash
+        run: |
+          set +e
+          out=$(python -I host/corne_hostinfo.py --once 2>&1); code=$?
+          echo "$out"
+          [ $code -ne 0 ] && grep -q "Corne not found" <<<"$out"
+
+  install-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./install/macos/install.sh
+      - run: sleep 5 && launchctl print "gui/$(id -u)/com.github.corne-hostinfo" | grep -E "state|pid"
+
+  install-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: powershell -ExecutionPolicy Bypass -File install\windows\install.ps1
+      - name: Startup shortcut exists and the program is running
+        run: |
+          if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath("Startup")) "corne-hostinfo.lnk"))) { throw "no Startup shortcut" }
+          Start-Sleep 5
+          $p = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object { $_.CommandLine -like "*corne_hostinfo.py*" }
+          if (-not $p) { throw "corne_hostinfo.py is not running" }
+          $p | Select-Object ProcessId, CommandLine | Format-List

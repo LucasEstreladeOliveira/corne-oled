@@ -1,0 +1,10 @@
+[Unit]
+Description=Send time/date and GitHub PRs to the Corne keyboard OLEDs
+
+[Service]
+ExecStart=/usr/bin/env python3 -I %h/.local/bin/corne-hostinfo
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
