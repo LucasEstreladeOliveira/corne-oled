@@ -52,6 +52,10 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
 };
 
 #ifdef OLED_ENABLE
+// The lit pixels sit off-centre in the OLED glass (more dead glass on the right),
+// so drawings are nudged right by this many pixels to look centred.
+#define X_SHIFT 2
+
 // ---- Data from the host companion script (corne-hostinfo) over VIA's raw HID ----
 //   [0x50, "HH:MM", "DD/MM"]  -> time + date on the left screen (2 x 5 chars)
 //   [0x51, s0..s11]           -> open GitHub PRs, ring around the GitHub logo (right screen)
@@ -227,12 +231,13 @@ static const uint16_t PROGMEM icon_claude[16] = {    // Claude Code mascot
 };
 
 // ---- Segmented ring around a 16x16 icon: one segment per item ----
-// 32 x 32 px box at pixel row `top`. Coordinates are doubled so the centre
-// (15.5, top + 15.5) is a whole number: X, Y are odd, -31..31.
-#define RING_OUT2  (31 * 31)  // outer radius 15.5 px
-#define RING_IN2   (23 * 23)  // inner radius 11.5 px
-#define EDGE_OUT2  (29 * 29)  // outline: outer 1 px
-#define EDGE_IN2   (25 * 25)  //          inner 1 px
+// 32 px tall box at pixel row `top`. Coordinates are doubled so the centre
+// (15.5 + X_SHIFT, top + 15.5) is a whole number.
+#define RING_CX2   (31 + 2 * X_SHIFT)
+#define RING_OUT2  (27 * 27)  // outer radius 13.5 px (fits the 32 px width when shifted)
+#define RING_IN2   (21 * 21)  // inner radius 10.5 px
+#define EDGE_OUT2  (25 * 25)  // outline: outer 1 px
+#define EDGE_IN2   (23 * 23)  //          inner 1 px
 
 // Angle 0-255, clockwise from 12 o'clock, without trig: a cheap "pseudo angle"
 // per quadrant, corrected to within ~1 degree of the real one.
@@ -251,7 +256,7 @@ static void draw_ring(const uint8_t *states, uint8_t max, uint8_t top) {
     for (uint8_t y = 0; y < 32; y++) {
         int8_t Y = 2 * y - 31;
         for (uint8_t x = 0; x < 32; x++) {
-            int8_t  X  = 2 * x - 31;
+            int8_t  X  = 2 * x - RING_CX2;
             int16_t d2 = X * X + Y * Y;
             if (d2 < RING_IN2 || d2 > RING_OUT2) continue;
             bool on;
@@ -275,12 +280,12 @@ static void draw_ring(const uint8_t *states, uint8_t max, uint8_t top) {
     }
 }
 
-// Draw a 16x16 icon centred in the 32 px wide screen, starting at pixel row `top`.
+// Draw a 16x16 icon centred (plus X_SHIFT) in the 32 px wide screen, starting at pixel row `top`.
 static void draw_icon(const uint16_t *icon, uint8_t top) {
     for (uint8_t y = 0; y < 16; y++) {
         uint16_t bits = pgm_read_word(&icon[y]);
         for (uint8_t x = 0; x < 16; x++) {
-            oled_write_pixel(x + 8, top + y, bits & (0x8000 >> x));
+            oled_write_pixel(x + 8 + X_SHIFT, top + y, bits & (0x8000 >> x));
         }
     }
 }
@@ -294,7 +299,8 @@ static void draw_text_centered(const char *s, uint8_t n, uint8_t top) {
     while (b > a && (s[b - 1] == ' ' || s[b - 1] == 0)) b--;
     uint8_t len = b - a;
     uint8_t w   = len ? len * OLED_FONT_WIDTH - 1 : 0;      // last glyph column is blank
-    uint8_t x0  = (32 - w) / 2;
+    uint8_t x0  = (32 - w) / 2 + X_SHIFT;
+    if (x0 + w > 32) x0 = 32 - w;                           // wide text: as far right as fits
     for (uint8_t x = 0; x < 32; x++) {
         uint8_t col = 0;
         if (x >= x0 && x < x0 + len * OLED_FONT_WIDTH) {

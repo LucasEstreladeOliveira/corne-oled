@@ -123,7 +123,7 @@ This creates a venv with `hidapi` under `%LOCALAPPDATA%\corne-hostinfo` and a St
 
 ## Note on centering
 
-On the 0.91" 128×32 OLEDs the Corne uses, the pixel area is only about 5.6 mm of the 11.5 mm glass, and it isn't centered in it. Everything is drawn centered on the 32-pixel width, but the glass shows more empty margin on one side. An OLED cover whose window frames only the lit area hides this.
+On the 0.91" 128×32 OLEDs the Corne uses, the pixel area is only about 5.6 mm of the 11.5 mm glass, and it isn't centered in it. On these screens the glass shows more empty margin on the right, so everything is drawn 2 px right of center (`X_SHIFT` in `keymap.c`). That's as far as it goes while the rings stay whole and the widest text still fits. An OLED cover whose window frames only the lit area hides the rest of the difference.
 
 ## License
 
