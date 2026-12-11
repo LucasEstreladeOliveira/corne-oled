@@ -56,7 +56,8 @@ jobs:
           put("a", me, "idle", 1); put("gone", dead, "busy", 2)
           assert states() == [ch.C_IDLE], states()
           put("a", me, "busy", 1); assert states() == [ch.C_BUSY]
-          put("a", me, "idle", 1); st = states()
+          put("a", me, "idle", 1); st = [x for _, x in t.poll()]
+          assert t.finished == 1, "working -> done should fire one reaction event"
           # finished, unless the runner's focused window happens to own this process
           assert st in ([ch.C_DONE], [ch.C_IDLE]), st
           assert ch.claude_payload(st) == bytes(st + [0] * (8 - len(st)))

@@ -20,7 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #ifdef OLED_ENABLE
 #    include "transactions.h"
 #    include "raw_hid.h"
-#    include "spider_pet.h"
+#    include "puffle_pet.h"
 #endif
 
 const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
@@ -60,12 +60,15 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
 //   [0x50, "HH:MM", "DD/MM"]  -> time + date on the left screen (2 x 5 chars)
 //   [0x51, s0..s11]           -> open GitHub PRs, ring around the GitHub logo (right screen)
 //   [0x52, s0..s7]            -> Claude Code sessions, ring around the Claude mascot (right screen)
+//   [0x53, event]             -> the pet reacts: 1 = a Claude session finished, 2 = a new PR
 // Ring states, one ring segment each: 0 none, 1 outline, 2 half filled, 3 filled
 //   PRs:    1 draft, 2 open, 3 approved
 //   Claude: 1 idle,  2 working, 3 finished
+#define PET_SYNC_EVENT  8      // pet sync payloads above this are host events
 #define HOST_CMD_TIME   0x50
 #define HOST_CMD_PRS    0x51
 #define HOST_CMD_CLAUDE 0x52
+#define HOST_CMD_EVENT  0x53   // [0x53, 1] a Claude session finished, [0x53, 2] a new PR
 #define PR_MAX          12
 #define CLAUDE_MAX      8
 static char host_time[10];  // left half
@@ -83,6 +86,8 @@ static void hostinfo_sync_handler(uint8_t in_len, const void *in_data, uint8_t o
     }
 }
 
+void last_matrix_activity_trigger(void);   // quantum/keyboard.c (not in a public header)
+
 bool via_command_kb(uint8_t *data, uint8_t length) {
     if (data[0] == HOST_CMD_TIME) {
         memcpy(host_time, &data[1], sizeof(host_time));
@@ -90,6 +95,10 @@ bool via_command_kb(uint8_t *data, uint8_t length) {
         if (data[0] == HOST_CMD_PRS) memcpy(host_prs, &data[1], PR_MAX);
         else                         memcpy(host_claude, &data[1], CLAUDE_MAX);
         transaction_rpc_send(USER_SYNC_HOSTINFO, sizeof(host_right), host_right);
+    } else if (data[0] == HOST_CMD_EVENT) {
+        uint8_t kind = PET_SYNC_EVENT + data[1];   // forwarded to the pet on the right half
+        last_matrix_activity_trigger();            // wake the screens so the reaction is seen
+        transaction_rpc_send(USER_SYNC_PET, sizeof(kind), &kind);
     } else {
         return false; // a normal VIA command
     }
@@ -97,26 +106,31 @@ bool via_command_kb(uint8_t *data, uint8_t length) {
     return true;
 }
 
-// ---- Spider pet (right half) ----
-// Runs on the right half when the left (USB) half tells it about a key press.
-// payload: 0 = some key, 1 = space
-static void spider_sync_handler(uint8_t in_len, const void *in_data, uint8_t out_len, void *out_data) {
-    if (in_len >= 1 && ((const uint8_t *)in_data)[0] == 1) {
-        spider_jump();
+// ---- Puffle pet (right half) ----
+// Runs on the right half when the left (USB) half tells it about a key press or host event.
+// payload: 0 = some key, 1 = space, PET_SYNC_EVENT + 1 = Claude session finished, + 2 = new PR
+static void pet_sync_handler(uint8_t in_len, const void *in_data, uint8_t out_len, void *out_data) {
+    uint8_t kind = in_len >= 1 ? ((const uint8_t *)in_data)[0] : 0;
+    if (kind == 1) {
+        puffle_jump();
+    } else if (kind == PET_SYNC_EVENT + 1) {
+        puffle_celebrate();
+    } else if (kind == PET_SYNC_EVENT + 2) {
+        puffle_surprise();
     } else {
-        spider_activity();
+        puffle_activity();
     }
 }
 
 void keyboard_post_init_user(void) {
-    transaction_register_rpc(USER_SYNC_SPIDER, spider_sync_handler);
+    transaction_register_rpc(USER_SYNC_PET, pet_sync_handler);
     transaction_register_rpc(USER_SYNC_HOSTINFO, hostinfo_sync_handler);
 }
 
 bool process_record_user(uint16_t keycode, keyrecord_t *record) {
     if (record->event.pressed) {
         uint8_t kind = (keycode == KC_SPC) ? 1 : 0;
-        transaction_rpc_send(USER_SYNC_SPIDER, sizeof(kind), &kind);
+        transaction_rpc_send(USER_SYNC_PET, sizeof(kind), &kind);
     }
     return true;
 }
@@ -317,7 +331,7 @@ static void draw_text_centered(const char *s, uint8_t n, uint8_t top) {
 //   layers icon + layer name, shift icon (filled while held),
 //   speedometer + WPM, time + date (from the host script; blank until it runs)
 // Right screen: GitHub logo in a ring (one segment per open PR), Claude mascot in a
-// ring (one segment per Claude Code session), and the spider at the bottom.
+// ring (one segment per Claude Code session), and the Puffle pet at the bottom.
 bool oled_task_user(void) {
     if (!is_keyboard_master()) {
         static bool logo_drawn = false;
@@ -331,7 +345,7 @@ bool oled_task_user(void) {
             draw_ring(host_claude, CLAUDE_MAX, 40);   // y 40-71
             host_right_dirty = false;
         }
-        render_spider(82);  // 32 x 43 px, y 82-124
+        render_puffle(86, X_SHIFT - 1);  // 32 x 32 px at y 86-117 (+ jump room 80-120); design spans x 1-30
         return false;
     }
 

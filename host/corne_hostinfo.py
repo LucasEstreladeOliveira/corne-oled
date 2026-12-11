@@ -9,6 +9,9 @@ firmware in ../firmware/keymaps/via/keymap.c:
   0x51 + 12 PR states        -> right screen, ring around the GitHub logo
   0x52 + 8 session states    -> right screen, ring around the Claude mascot
 
+  0x53 + event               -> the pet on the right screen reacts
+                                (1 a Claude session finished, 2 a new PR)
+
 One ring segment per item; each byte is 0 none, 1 outline, 2 half, 3 filled:
   PRs:    1 draft, 2 open (waiting for review), 3 approved
   Claude: 1 idle,  2 working,                   3 finished
@@ -37,7 +40,8 @@ import time
 VID, PID = 0x4653, 0x0001          # foostan Corne (QMK)
 VIA_USAGE_PAGE = 0xFF60
 REPORT_SIZE = 32
-CMD_TIME, CMD_PRS, CMD_CLAUDE = 0x50, 0x51, 0x52
+CMD_TIME, CMD_PRS, CMD_CLAUDE, CMD_EVENT = 0x50, 0x51, 0x52, 0x53
+EVENT_CLAUDE_DONE, EVENT_NEW_PR = 1, 2    # the pet celebrates / looks surprised
 TIME_FMT, DATE_FMT = "%H:%M", "%d/%m"
 PR_POLL_SECONDS = 120
 
@@ -203,7 +207,7 @@ def pr_state(pr):
 
 
 def fetch_prs():
-    """Your open PRs, oldest first, as ring states; None on error."""
+    """Your open PRs, oldest first, as [(number, ring state)]; None on error."""
     try:
         out = subprocess.run(
             [GH, "api", "graphql", "-f", "query=" + PR_QUERY],
@@ -212,7 +216,7 @@ def fetch_prs():
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).stdout
         nodes = json.loads(out)["data"]["viewer"]["pullRequests"]["nodes"]
-        return [pr_state(pr) for pr in nodes]
+        return [(pr["number"], pr_state(pr)) for pr in nodes]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:
         log("gh failed:", e)
         return None
@@ -474,16 +478,19 @@ def read_claude_sessions():
 class ClaudeTracker:
     def __init__(self):
         self.prev = {}                       # sessionId -> state
+        self.finished = 0                    # sessions that went working -> done in the last poll
 
     def poll(self):
         """Return [(session, state)] for the open sessions, oldest first."""
         out, focus = [], None
+        self.finished = 0
         for s in read_claude_sessions():
             sid, prev = s["sessionId"], self.prev.get(s["sessionId"])
             if s.get("status", "idle") not in ("idle", "", None):
                 state = C_BUSY
             elif prev in (C_BUSY, C_DONE):
                 state = C_DONE
+                self.finished += prev == C_BUSY      # (counts even if you're watching it)
             else:
                 state = C_IDLE
             if state == C_DONE:
@@ -522,6 +529,7 @@ def run(once=False):
     last_minute = None
     last_pr_poll = 0.0
     prs_payload = ring_payload(None, PR_MAX)
+    seen_prs = None                       # PR numbers already known (None until the first fetch)
     claude = ClaudeTracker()
     claude_sent = None
     while True:
@@ -540,9 +548,15 @@ def run(once=False):
 
             now = time.time()
             if now - last_pr_poll >= PR_POLL_SECONDS:
-                prs_payload = ring_payload(fetch_prs(), PR_MAX)
+                prs = fetch_prs()
                 last_pr_poll = now
+                prs_payload = ring_payload(None if prs is None else [st for _, st in prs], PR_MAX)
                 send(dev, CMD_PRS, prs_payload)
+                if prs is not None:
+                    numbers = {n for n, _ in prs}
+                    if seen_prs is not None and numbers - seen_prs:
+                        send(dev, CMD_EVENT, bytes([EVENT_NEW_PR]))
+                    seen_prs = numbers
 
             lt = time.localtime()
             if lt.tm_min != last_minute:
@@ -561,6 +575,8 @@ def run(once=False):
                 if payload != claude_sent:
                     send(dev, CMD_CLAUDE, payload)
                     claude_sent = payload
+                if claude.finished:
+                    send(dev, CMD_EVENT, bytes([EVENT_CLAUDE_DONE]))
             if once:
                 dev.close()
                 return
@@ -601,11 +617,19 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--once", action="store_true", help="send time + PRs once and exit")
     p.add_argument("--list", action="store_true", help="show the HID devices, focus and Claude sessions, then exit")
+    p.add_argument("--react", choices=["claude", "pr"],
+                   help="make the pet react once (as if a Claude session finished / a new PR), then exit")
     p.add_argument("-v", "--verbose", action="store_true", help="log what is sent")
     args = p.parse_args()
-    VERBOSE = args.verbose or args.once
+    VERBOSE = args.verbose or args.once or bool(args.react)
     if args.list:
         list_devices()
+    elif args.react:
+        dev = open_device()
+        if dev is None:
+            sys.exit("Corne not found (VID 4653 / PID 0001, usage page 0xFF60).")
+        send(dev, CMD_EVENT, bytes([EVENT_CLAUDE_DONE if args.react == "claude" else EVENT_NEW_PR]))
+        dev.close()
     else:
         try:
             run(once=args.once)

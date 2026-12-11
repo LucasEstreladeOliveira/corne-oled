@@ -42,7 +42,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
     #define RGBLIGHT_VAL_STEP 17
 #endif
 
-// Spider pet on the right OLED (see spider_pet.h)
-#define SPLIT_TRANSACTION_IDS_USER USER_SYNC_SPIDER, USER_SYNC_HOSTINFO
+// Puffle pet on the right OLED (see puffle_pet.h)
+#define SPLIT_TRANSACTION_IDS_USER USER_SYNC_PET, USER_SYNC_HOSTINFO
 #define SPLIT_ACTIVITY_ENABLE   // right screen wakes/sleeps with typing on either half
-#define OLED_TIMEOUT 120000     // screens off after 2 min idle (so you can watch the spider sleep)
+#define OLED_TIMEOUT 120000     // screens off after 2 min idle (so you can watch the pet sleep)
