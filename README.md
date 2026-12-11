@@ -1,15 +1,15 @@
-# Corne OLED: spider pet, clock and GitHub PRs
+# Corne OLED: Puffle pet, clock, GitHub PRs and Claude Code sessions
 
 Custom QMK/VIA firmware for the **Corne (crkbd rev1)** split keyboard, plus a small host program that feeds the OLEDs:
 
 - **Left screen:** layer, Shift indicator, WPM, and the **time and date** from your computer
-- **Right screen:** the GitHub logo in a ring with one segment per **open pull request**, the Claude Code mascot in a ring with one segment per open **Claude Code session**, and an animated **spider pet** that reacts to typing (it jumps on space)
+- **Right screen:** the GitHub logo in a ring with one segment per **open pull request**, the Claude Code mascot in a ring with one segment per open **Claude Code session**, and an animated **Puffle** pet that reacts to typing, to finished Claude sessions and to new PRs
 
-![spider](firmware/keymaps/via/spider_demo.gif)
+![Puffle frames: grin, smile, content, worried, snooze, surprised](firmware/keymaps/via/puffle_frames.png)
 
 ```
 corne-oled/
-├── firmware/keymaps/via/     QMK keymap (keymap.c, spider_pet.h, ...)
+├── firmware/keymaps/via/     QMK keymap (keymap.c, puffle_pet.h, ...)
 ├── firmware/patches/         small patch to keyboards/crkbd/crkbd.c
 ├── host/corne_hostinfo.py    host program (Linux, macOS, Windows)
 └── install/{linux,macos,windows}/
@@ -24,10 +24,37 @@ The host program talks to the keyboard over VIA's raw HID interface (VID `4653`,
 | `0x50` | `"HH:MM"` + `"DD/MM"` | left screen |
 | `0x51` | 12 PR states | right screen, ring around the GitHub logo (sent to the right half over the split link) |
 | `0x52` | 8 session states | right screen, ring around the Claude mascot |
+| `0x53` | event: 1 = a Claude session finished, 2 = a new PR | the Puffle reacts (and the screens wake up) |
 
 Each state byte is one ring segment: 0 = none, 1 = outline, 2 = half filled, 3 = filled. If a ring has nothing to show, it's drawn as a thin dotted circle.
 
 The time is sent every minute. Your open PRs are fetched every 2 minutes through `gh api graphql`, oldest first: draft = outline, waiting for review = half filled, approved = filled. If `gh` fails, the GitHub ring is shown empty. You can change the formats in `TIME_FMT` and `DATE_FMT` and the PR rules in `pr_state()` without reflashing.
+
+### The Puffle
+
+A floating, fluffy, spiky head drawn from a 32×32 design sheet (`firmware/keymaps/via/puffle_pet.h`). Every frame keeps the design's outlined eyes; only the pupils, eyelids and mouth change.
+
+| When | What it does |
+|---|---|
+| idle | loops grin → smile → content (eyes closed, "w" mouth) → worried, while floating up and down with its spikes swaying |
+| any key | a small bop; keeps it awake |
+| space | a big jump: crouch, stretch, leap, squash on landing |
+| 10 s without typing | sleeps: content face ↔ squished snoozing face with "z Z" |
+| a Claude session finishes | celebrates: two hops with sparkles |
+| a new PR appears | surprised: pupils up, "o" mouth, a blinking "!", then a hop |
+
+![reactions](firmware/keymaps/via/puffle_reactions.png)
+
+The host program sends the two reactions. To try them without waiting:
+
+```sh
+python3 host/corne_hostinfo.py --react claude   # as if a Claude session finished
+python3 host/corne_hostinfo.py --react pr       # as if a new PR appeared
+```
+
+A session counts as finished when it goes from working to done, even if you're watching it. A PR counts as new when its number wasn't open before. PRs already open when the program starts don't count.
+
+The older spider pet (`spider_pet.h`) is still in the folder, but the keymap no longer uses it.
 
 ### Claude Code sessions
 
